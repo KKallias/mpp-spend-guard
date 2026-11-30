@@ -49,6 +49,14 @@ Security hardening from the v0.2 review, CI, and pilot documentation.
 - Session-intent and split challenges are no longer signed.
 - Signing on a chain other than Moderato requires `chainId` explicitly.
 
+### Dependencies
+
+- `mppx` 0.8.15 to 0.22.1 and `viem` 2.55.11 to 2.58.8. viem 2.58 requires
+  mppx 0.17 or newer, so the two must move together (viem alone broke
+  `npm ci` in CI). On mppx 0.22 a challenge for a foreign chain is refused by
+  mppx itself before the signing hook runs; nothing is signed either way, and
+  the chain pin test accepts both refusals.
+
 ## [0.2.0] - 2026-11-16
 
 - Allowlist denies missing recipients; case-insensitive address matching.
