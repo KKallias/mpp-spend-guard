@@ -22,15 +22,7 @@ class SpendGuard {
    * @param {string[]} [config.allowedRecipients] If set, only these recipient addresses/IDs are allowed.
    */
   constructor(config) {
-    if (!config || typeof config.perRequestCapMinor !== 'number' || typeof config.sessionCapMinor !== 'number') {
-      throw new Error('SpendGuard requires perRequestCapMinor and sessionCapMinor');
-    }
-    this.config = {
-      windowMs: 60_000,
-      maxRequestsPerWindow: Infinity,
-      allowedRecipients: null,
-      ...config,
-    };
+    this.config = validateConfig(config);
 
     this._sessionSpentMinor = 0;
     this._requestTimestamps = [];
@@ -181,6 +173,50 @@ class SpendGuard {
       resource: challenge && challenge.resource,
     };
   }
+}
+
+/**
+ * Validates the policy and returns a frozen copy. Throws on anything that is
+ * not an explicit, well-formed limit: a NaN or undefined cap would make every
+ * comparison false and silently switch that limit off.
+ */
+function validateConfig(config) {
+  if (!config || typeof config !== 'object') {
+    throw new Error('SpendGuard requires a config object with perRequestCapMinor and sessionCapMinor');
+  }
+  const fail = (field, rule) => {
+    const got = config[field];
+    throw new Error(`SpendGuard config.${field} must be ${rule} (got ${typeof got === 'string' ? JSON.stringify(got) : String(got)})`);
+  };
+  const isAmount = (v) => Number.isSafeInteger(v) && v >= 0;
+
+  if (!isAmount(config.perRequestCapMinor)) fail('perRequestCapMinor', 'a non-negative integer in minor units');
+  if (!isAmount(config.sessionCapMinor)) fail('sessionCapMinor', 'a non-negative integer in minor units');
+
+  const windowMs = config.windowMs === undefined ? 60_000 : config.windowMs;
+  if (!Number.isSafeInteger(windowMs) || windowMs <= 0) fail('windowMs', 'a positive integer (milliseconds)');
+
+  const maxRequestsPerWindow = config.maxRequestsPerWindow === undefined ? Infinity : config.maxRequestsPerWindow;
+  if (maxRequestsPerWindow !== Infinity && !(Number.isSafeInteger(maxRequestsPerWindow) && maxRequestsPerWindow > 0)) {
+    fail('maxRequestsPerWindow', 'a positive integer, or omitted for no rate limit');
+  }
+
+  let allowedRecipients = config.allowedRecipients === undefined ? null : config.allowedRecipients;
+  if (allowedRecipients !== null) {
+    if (!Array.isArray(allowedRecipients) || !allowedRecipients.every((a) => typeof a === 'string' && a !== '')) {
+      fail('allowedRecipients', 'an array of non-empty strings, or omitted');
+    }
+    allowedRecipients = Object.freeze([...allowedRecipients]);
+  }
+
+  return Object.freeze({
+    ...config,
+    perRequestCapMinor: config.perRequestCapMinor,
+    sessionCapMinor: config.sessionCapMinor,
+    windowMs,
+    maxRequestsPerWindow,
+    allowedRecipients,
+  });
 }
 
 // Addresses are compared case-insensitively: 0xAbC… and 0xabc… are the same

@@ -21,8 +21,9 @@ class AuditLog {
    *                                   payment-outcome record written by guardedPay.
    * @param {string} [entry.paymentId] Payment id, for reconciliation.
    * @param {string} [entry.note]      Free-text note (e.g. reconciliation instructions).
+   * @param {object} [entry.outcome]   Payment outcome details (e.g. HTTP status, settlement reference).
    */
-  record({ challenge, decision, paymentId, note }) {
+  record({ challenge, decision, paymentId, note, outcome }) {
     const line = JSON.stringify({
       ts: new Date().toISOString(),
       resource: challenge && challenge.resource,
@@ -34,7 +35,8 @@ class AuditLog {
       // Approved payments still in flight; they count against the session cap.
       ...(decision.inFlightMinor ? { inFlightMinor: decision.inFlightMinor } : {}),
       ...(paymentId !== undefined ? { paymentId } : {}),
-      ...(note !== undefined ? { note } : {}),
+      ...(note !== undefined ? { note: truncate(note) } : {}),
+      ...(outcome !== undefined ? { outcome } : {}),
     });
     fs.appendFileSync(this.filePath, line + '\n');
     return line;
@@ -49,6 +51,13 @@ class AuditLog {
       .filter(Boolean)
       .map((l) => JSON.parse(l));
   }
+}
+
+// Notes can carry server-controlled text; keep one line from growing unbounded.
+const MAX_NOTE = 1000;
+function truncate(note) {
+  const s = String(note);
+  return s.length > MAX_NOTE ? `${s.slice(0, MAX_NOTE)}… [truncated]` : s;
 }
 
 // JSON.stringify throws on bigint and silently turns NaN/Infinity into null;
