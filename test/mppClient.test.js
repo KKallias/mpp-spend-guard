@@ -64,10 +64,15 @@ test('refuses to sign when the live challenge quotes more than the guard approve
   }
 });
 
+// RPC endpoint that refuses connections: lets mppx start signing without ever
+// reaching a real chain, so these tests stay offline and deterministic.
+const DEAD_RPC = 'http://127.0.0.1:9';
+const offlineClient = (extra = {}) => createMppClient({ privateKey: generatePrivateKey(), rpcUrl: DEAD_RPC, ...extra });
+
 test('does not reject when the live challenge quotes at or below the approved amount', async () => {
   const { server, url } = await startChallengeServer(100_000);
   try {
-    const client = createMppClient({ privateKey: generatePrivateKey() });
+    const client = offlineClient();
 
     // The ceiling check passes, so mppx proceeds to sign and retry. The fake
     // server always replies 402, so pay() surfaces that instead — proving the
@@ -220,7 +225,7 @@ test('refuses to sign when the live challenge switches currency', async () => {
 test('matching recipient and currency pass the signing-time check (any casing)', async () => {
   const { server, url } = await startChallengeServer(100_000);
   try {
-    const client = createMppClient({ privateKey: generatePrivateKey() });
+    const client = offlineClient();
     // The fake server always answers 402, so pay() still fails — but at
     // settlement, not at the recipient/currency/ceiling checks.
     await assert.rejects(
