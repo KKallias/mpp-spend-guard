@@ -123,4 +123,12 @@ function reconcilePayment(guard, paymentId, { settled, reference, note } = {}, a
   return found;
 }
 
-module.exports = { guardedPay, reconcilePayment, SpendGuard, AuditLog };
+/**
+ * The mppx-backed client (src/mppClient.js). Loaded lazily so that using only
+ * the policy engine does not load mppx or viem.
+ */
+function createMppClient(opts) {
+  return require('./mppClient').createMppClient(opts);
+}
+
+module.exports = { guardedPay, reconcilePayment, createMppClient, SpendGuard, AuditLog };

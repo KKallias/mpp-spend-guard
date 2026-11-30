@@ -33,6 +33,8 @@ jobs:
       - run: npm test
       # Offline smoke test: one payment allowed, five attacks blocked. No keys, no funds.
       - run: npm run demo
+      - run: node examples/quickstart-offline.js
+      - run: node examples/custom-client.js
 
   audit:
     name: Dependency audit
