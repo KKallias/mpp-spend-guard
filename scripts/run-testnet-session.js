@@ -16,6 +16,16 @@ const { createMppClient } = require('../src/mppClient');
 
 const ENDPOINT = 'https://mpp.dev/api/ping/paid';
 
+/** Reads an integer env var; a typo must stop the run, not disable a limit. */
+function envInt(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  if (!/^[0-9]+$/.test(raw.trim())) {
+    throw new Error(`${name} must be a plain non-negative integer in minor units (got ${JSON.stringify(raw)})`);
+  }
+  return Number(raw.trim());
+}
+
 async function probeChallenge(url) {
   const res = await fetch(url);
   if (res.status !== 402) {
@@ -44,10 +54,10 @@ async function main() {
   // Caps come from the SPEND_GUARD_* env vars (see .env.example), falling back
   // to values that sit above the ping endpoint's $0.10 price.
   const allowGuard = new SpendGuard({
-    perRequestCapMinor: Number(process.env.SPEND_GUARD_PER_REQUEST_CAP_MINOR ?? 200_000),
-    sessionCapMinor: Number(process.env.SPEND_GUARD_SESSION_CAP_MINOR ?? 1_000_000),
-    maxRequestsPerWindow: Number(process.env.SPEND_GUARD_MAX_REQUESTS_PER_WINDOW ?? 30),
-    windowMs: Number(process.env.SPEND_GUARD_WINDOW_MS ?? 60_000),
+    perRequestCapMinor: envInt('SPEND_GUARD_PER_REQUEST_CAP_MINOR', 200_000),
+    sessionCapMinor: envInt('SPEND_GUARD_SESSION_CAP_MINOR', 1_000_000),
+    maxRequestsPerWindow: envInt('SPEND_GUARD_MAX_REQUESTS_PER_WINDOW', 30),
+    windowMs: envInt('SPEND_GUARD_WINDOW_MS', 60_000),
   });
   const allowedResult = await guardedPay(mppClient, challenge, allowGuard, auditLog);
   console.log('\n[ALLOW scenario]');

@@ -97,9 +97,11 @@ test('guardedPay records every decision to the audit log, including blocks', asy
   assert.equal(paidCalls, 1);
 
   const entries = auditLog.readAll();
-  assert.equal(entries.length, 2);
+  // blocked decision, allowed decision, then the outcome line for the payment
+  assert.deepEqual(entries.map((e) => e.reason), ['exceeds_per_request_cap', 'ok', 'paid']);
   assert.equal(entries[0].allowed, false);
   assert.equal(entries[1].allowed, true);
+  assert.equal(entries[2].paymentId, allowed.paymentId);
 });
 
 // --- Day 4: failure states ---------------------------------------------------
@@ -206,10 +208,16 @@ test('guardedPay: OUTCOME_UNKNOWN is counted, held pending, and blocks a second 
   assert.equal(guard.hasPending(), false);
 });
 
-test('guardedPay: other payment errors record no spend and return payment_failed', async () => {
+function codedError(code) {
+  const err = new Error(code);
+  err.code = code;
+  return err;
+}
+
+test('guardedPay: PAYMENT_FAILED (nothing signed) records no spend and returns payment_failed', async () => {
   const guard = new SpendGuard({ perRequestCapMinor: 100, sessionCapMinor: 1000 });
   const auditLog = tmpAuditLog();
-  const fakeClient = { async pay() { throw new Error('boom'); } };
+  const fakeClient = { async pay() { throw codedError('PAYMENT_FAILED'); } };
   const result = await guardedPay(fakeClient, mockChallenge(), guard, auditLog);
   assert.equal(result.paid, false);
   assert.equal(guard.sessionSpentMinor, 0);
@@ -287,7 +295,7 @@ test('parallel guardedPay calls cannot exceed the rate limit', async () => {
 test('a failed payment releases its reservation', async () => {
   const guard = new SpendGuard({ perRequestCapMinor: 100, sessionCapMinor: 10 });
   const auditLog = tmpAuditLog();
-  const failing = { async pay() { throw new Error('boom'); } };
+  const failing = { async pay() { throw codedError('PAYMENT_FAILED'); } };
   const working = { async pay() { return { receiptId: 'rcpt_ok' }; } };
 
   const failed = await guardedPay(failing, mockChallenge({ amountMinor: 10 }), guard, auditLog);
