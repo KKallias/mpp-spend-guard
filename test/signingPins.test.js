@@ -114,7 +114,8 @@ test('F1: guardedPay with a split challenge records no spend and logs the refusa
 test('F2: refuses a challenge for another chain (Tempo mainnet)', async () => {
   await expectRefused(
     baseRequest({ methodDetails: { chainId: 4217, feePayer: true } }),
-    /chain 4217 but the client is pinned to 42431/,
+    // mppx >= 0.17 refuses a foreign chain itself, before our pin runs; either way nothing is signed.
+    /chain 4217 but the client is pinned to 42431|No method found for challenges/,
   );
 });
 
