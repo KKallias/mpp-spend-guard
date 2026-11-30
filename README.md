@@ -1,7 +1,7 @@
 # mpp-spend-guard
 
 ![Status](https://img.shields.io/badge/status-MVP%20%2F%20testnet%20verified-brightgreen)
-![Tests](https://img.shields.io/badge/tests-28%2F28%20passing-brightgreen)
+[![CI](https://github.com/KKallias/mpp-spend-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/KKallias/mpp-spend-guard/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-blue)
 
@@ -20,6 +20,13 @@ See it work in under a minute, no keys or funds needed:
 git clone https://github.com/KKallias/mpp-spend-guard.git && cd mpp-spend-guard
 npm ci && npm run demo
 ```
+
+**New here?** [Quickstart example](examples/quickstart-offline.js) ·
+[Pilot guide](docs/PILOT_GUIDE.md) ·
+[Threat model](docs/THREAT_MODEL.md) ·
+[Contributing](CONTRIBUTING.md) ·
+[Security policy](SECURITY.md) ·
+[Changelog](CHANGELOG.md)
 
 **Contents:** [Overview](#1-project-overview) ·
 [Safety approach](#2-safety-approach) ·
@@ -69,6 +76,8 @@ enforces the operator's rules on every payment:
 | Recipient allowlist (optional) | Payments to unknown recipients, or to no named recipient at all |
 | Price ceiling at signing time | A live challenge that asks for more than was approved |
 | Recipient + currency pin at signing time | A live challenge that swaps the payee or the token |
+| Method, chain and splits pin at signing time | A live challenge that switches to a session deposit, another chain, or splits value to a hidden payee |
+| Config validation | A typo in a limit (NaN, undefined) that would silently switch it off |
 | In-flight reservation | Parallel calls that would each pass the cap alone but overspend together |
 | Strict amount validation | NaN, Infinity, fractions, strings, negatives, bigint |
 | Pending-reconciliation lock | Retrying a payment whose outcome is unknown |
@@ -95,7 +104,7 @@ flowchart TD
     B --> C{SpendGuard.evaluate}
     C -- blocked --> L1[audit.log: allowed=false + reason] --> X[No network call, nothing signed]
     C -- allowed --> D[mppx re-requests the resource]
-    D --> E{"onChallenge hook:<br/>price ≤ approved?<br/>same recipient + token?"}
+    D --> E{"onChallenge hook:<br/>price ≤ approved?<br/>same recipient + token?<br/>tempo.charge on pinned chain, no splits?"}
     E -- no --> L2[audit.log: payment_failed] --> X
     E -- yes --> F[Credential signed, payment sent]
     F --> G{Response?}
@@ -117,7 +126,10 @@ there, or it throws and nothing is signed:
 - the live price is **at or below** the approved amount,
 - the **recipient** is the one the guard approved,
 - the **currency** is the one the guard approved (the same number in a token
-  with different decimals is a different price).
+  with different decimals is a different price),
+- it is a one-time **`tempo.charge`** (not a session that opens a deposit),
+  on the **pinned chain** (Moderato by default, never mainnet by accident),
+  with **no splits** routing part of the amount to other addresses.
 
 ### 2.3 Fail closed
 
@@ -130,7 +142,10 @@ When anything is unclear, the answer is "don't pay":
 - With an allowlist set, a challenge that names no recipient is denied.
 - Approved payments are reserved while in flight, so twenty parallel calls
   can't each claim the same remaining budget.
-- A timeout *after* signing counts the amount as **spent**, not free.
+- Any failure *after* signing (timeout, error, a 402 after the credential was
+  sent, an unreadable body) counts the amount as **spent**, not free.
+- A client error that does not say "nothing was signed" is treated the same.
+- An invalid policy config throws at startup instead of running unguarded.
 
 ### 2.4 Human in the loop where the machine can't know
 
@@ -141,9 +156,12 @@ that resource (`pending_reconciliation`) and writes the `paymentId` to the log
 with a note. A human checks the on-chain balance and resolves it:
 
 ```js
-guard.reconcile(paymentId, { settled: false }); // didn't settle: release the amount
-guard.reconcile(paymentId, { settled: true });  // did settle: keep it counted
+const { reconcilePayment } = require('./src');
+reconcilePayment(guard, paymentId, { settled: false }, auditLog);                    // didn't settle: release
+reconcilePayment(guard, paymentId, { settled: true, reference: '0x…' }, auditLog);  // did settle: keep it
 ```
+
+Both are written to the audit log.
 
 ### 2.5 Every decision is auditable
 
@@ -166,6 +184,11 @@ ledger (see the real run below).
 | Malformed or adversarial amount slips past comparisons | Strict integer validation, fail closed | Unit tests (9 malformed inputs) |
 | Double payment after an ambiguous timeout | `outcome_unknown` + reconciliation lock | Unit tests (offline) |
 | Hanging endpoint stalls the agent | Fetch timeout (default 30 s), nothing recorded if before signing | Unit test (loopback) |
+| Server splits the payment to a hidden payee | `methodDetails.splits` refused before signing | Unit tests (loopback) |
+| Server moves the payment to another chain | Chain pinned (default 42431); missing chain ID signs on the pin | Unit tests (loopback + RPC spy) |
+| Server switches to a session with a large deposit | Only `tempo.charge` registered and accepted | Unit tests |
+| Server takes the credential and still answers 402 | `OUTCOME_UNKNOWN`: counted and locked | Unit test (stubbed mppx) |
+| Config typo switches a limit off | Strict config validation at construction | Unit tests |
 
 ---
 
@@ -199,25 +222,25 @@ Policy: max $0.20 per call, $0.50 per session, one approved recipient
 6. Runaway loop: 20 calls of $0.10 fired at once
    5 PAID, 15 BLOCKED  session spend $0.50 of $0.50 cap
 
-Audit log: 27 decisions written, 8 allowed.
+Audit log: 27 decisions written, 8 allowed, 6 payment outcomes recorded.
 ```
 
-### 3.2 Automated tests: 28/28 passing
+### 3.2 Automated tests
 
 ```bash
-npm test     # node --test, loopback only, no keys or internet needed
+npm test     # node --test, offline: loopback servers and stubs, no keys or internet
 ```
 
-```
-# tests 28
-# pass 28
-# fail 0
-```
+CI runs the suite on Node 20 and 22 for every pull request, plus the demo, the
+offline examples and `npm audit`.
 
 | File | What it proves |
 |---|---|
-| [`test/spendGuard.test.js`](test/spendGuard.test.js) (18 tests) | Each cap and limit allows/blocks correctly; the allowlist denies missing recipients and ignores address casing; parallel calls can't overspend the session cap or the rate limit, and a failed payment frees its reservation; every decision (including blocks) reaches the audit log; 9 kinds of malformed amount are denied; bigint never reaches `pay()`; `recordSpend(NaN)` can't corrupt the total; `outcome_unknown` is counted, locks retries and reconciles both ways; other errors record no spend |
-| [`test/mppClient.test.js`](test/mppClient.test.js) (10 tests) | Against a local loopback MPP server: refuses to sign when the live price exceeds the approval, or the recipient or currency differs from it; accepts a matching challenge; refuses to sign with a missing/NaN ceiling; a hanging endpoint yields `TIMEOUT_BEFORE_SIGNING` with nothing spent; receipts decode correctly |
+| [`test/spendGuard.test.js`](test/spendGuard.test.js) | Each cap and limit allows/blocks correctly; the allowlist denies missing recipients and ignores address casing; parallel calls can't overspend the session cap or the rate limit; every decision reaches the audit log; malformed amounts are denied; `outcome_unknown` is counted, locks retries and reconciles both ways |
+| [`test/failClosed.test.js`](test/failClosed.test.js) | Invalid config throws; client errors without a pre-signing code lock the resource; a getter-based challenge cannot swap values; payment outcomes and reconciliations are audited |
+| [`test/mppClient.test.js`](test/mppClient.test.js) | Against a loopback MPP server: refuses to sign above the approved price, or with another recipient or currency; refuses a missing/NaN ceiling; a hanging endpoint yields `TIMEOUT_BEFORE_SIGNING`; receipts decode |
+| [`test/signingPins.test.js`](test/signingPins.test.js) | Splits, other chains, session intent and malformed live amounts are refused before signing; a missing chain ID uses the pinned RPC; failures after signing are `OUTCOME_UNKNOWN`; bodies are size-capped |
+| [`test/examples.test.js`](test/examples.test.js) | The offline examples keep working |
 
 ### 3.3 Failure states (tested)
 
@@ -227,9 +250,13 @@ npm test     # node --test, loopback only, no keys or internet needed
 | bigint amount (e.g. `100000n`) | Denied (safe). BigInt-native math is a TODO before mainnet | `invalid_amount` |
 | No recipient on the challenge while an allowlist is set | Denied before any network call | `recipient_not_allowlisted` |
 | Live challenge names another recipient or currency | `onChallenge` throws `… but the guard approved … — refusing to sign`; no credential created | `payment_failed` |
+| Live challenge has splits, another chain, or a non-charge intent | Refused in `onChallenge`; no credential created | `payment_failed` |
+| Invalid policy config (NaN, undefined, negative caps) | `new SpendGuard()` throws; the agent cannot start unguarded | n/a |
 | Missing / NaN / non-integer ceiling at signing | `onChallenge` throws `no valid approved amount — refusing to sign`; no credential created | `payment_failed` |
 | Endpoint hangs before a challenge is signed | `pay()` aborts after `timeoutMs` with `TIMEOUT_BEFORE_SIGNING`; no spend recorded | `timeout_before_signing` |
-| Endpoint hangs / errors *after* signing | Amount counted as spent and held pending; further payments to that resource denied until `guard.reconcile()` | `outcome_unknown`, then `pending_reconciliation` |
+| Endpoint hangs / errors / answers 402 *after* signing | Amount counted as spent and held pending; further payments to that resource denied until `reconcilePayment()` | `outcome_unknown`, then `pending_reconciliation` |
+| Custom client throws without a pre-signing code | Treated as outcome unknown (fail closed) | `outcome_unknown` |
+| Payment succeeds | Second audit line with HTTP status and settlement reference | `paid` |
 
 `guardedPay()` never throws for payment failures. It returns
 `{ paid: false, paymentId, decision, error }` and writes a second audit line
@@ -294,6 +321,8 @@ This is an MVP. The known weaknesses, roughly from most to least important:
 - **The recipient and currency pin needs something to pin.** It applies when
   the approved challenge carries those fields (the probe in the testnet script
   does). A caller that passes only an amount gets only the price ceiling.
+- **No currency policy yet.** Caps are raw base units with no token attached;
+  pass `currency` in every challenge so it is pinned at signing time.
 - **Rate limit counts payments, not attempts.** In-flight and completed
   payments count; blocked attempts don't, so the guard won't notice an agent
   that hammers it with requests it keeps denying.
@@ -312,9 +341,10 @@ This is an MVP. The known weaknesses, roughly from most to least important:
 - **Amounts are JS numbers** (safe up to 2^53 − 1 minor units). BigInt math is
   needed before mainnet.
 
-**Next steps, in order:** signing service that holds the key; persistent and
-shared state; a hash-chained audit log; a human-approval tier; a fresh testnet
-run covering the v0.2 checks.
+**Next steps:** a fresh testnet run covering the v0.3 checks; currency policy,
+settlement states, BigInt amounts and a hash-chained audit log; persistent and
+shared state; a signing service that holds the key; a human-approval tier.
+Details in [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
 
 ---
 
@@ -325,7 +355,7 @@ git clone https://github.com/KKallias/mpp-spend-guard.git
 cd mpp-spend-guard
 npm ci
 npm run demo                  # one payment allowed, five attacks blocked, offline
-npm test                      # 28/28, loopback only, no keys needed
+npm test                      # offline, no keys needed
 cp .env.example .env          # fill in a THROWAWAY, faucet-funded testnet key
 node --env-file=.env scripts/run-testnet-session.js
 cat audit.log                 # one allowed + paid, one blocked
@@ -353,9 +383,9 @@ with an async `.pay(challenge)` method. [`src/mppClient.js`](src/mppClient.js)
 implements it with `mppx` on Tempo Moderato.
 
 ```js
-const { guardedPay, SpendGuard } = require('./src');
-const { createMppClient } = require('./src/mppClient');
+const { guardedPay, SpendGuard, createMppClient } = require('./src');
 
+// Signs only tempo.charge on Moderato (chainId 42431) unless you pass chainId.
 const mppClient = createMppClient({ privateKey: process.env.AGENT_WALLET_PRIVATE_KEY });
 const guard = new SpendGuard({
   perRequestCapMinor: 200_000,     // $0.20 per call (pathUSD, 6 decimals)
@@ -370,17 +400,23 @@ const { paid, receipt, decision } = await guardedPay(mppClient, challenge, guard
 if (!paid) console.log('Blocked:', decision.reason);
 ```
 
+More in [`examples/`](examples): an offline quickstart, a custom client that
+follows the error-code contract, and a minimal testnet agent. For trying it
+with your own agent, read the [pilot guide](docs/PILOT_GUIDE.md).
+
 ### Project layout
 
 | Path | Purpose |
 |---|---|
 | [`src/spendGuard.js`](src/spendGuard.js) | Decision engine: caps, rate limit, allowlist, validation, reservations, reconciliation |
 | [`src/index.js`](src/index.js) | `guardedPay()`: evaluate → log → reserve → pay → record / handle failure |
-| [`src/mppClient.js`](src/mppClient.js) | `mppx` wrapper: signing-time price, recipient and currency checks, timeout, receipt decoding |
+| [`src/mppClient.js`](src/mppClient.js) | `mppx` wrapper: signing-time price, recipient, currency, method, chain and splits checks, timeout, receipt decoding |
 | [`src/auditLog.js`](src/auditLog.js) | Append-only JSONL audit log |
 | [`scripts/demo.js`](scripts/demo.js) | Offline demo: one normal payment, five blocked attacks, no keys |
 | [`scripts/run-testnet-session.js`](scripts/run-testnet-session.js) | Live ALLOW + BLOCK run on Moderato |
-| [`test/`](test) | 28 unit tests, loopback only |
+| [`test/`](test) | Unit and regression tests, offline |
+| [`examples/`](examples) | Offline quickstart, custom client, testnet agent |
+| [`docs/`](docs) | Pilot guide and threat model |
 
 ### Related
 
