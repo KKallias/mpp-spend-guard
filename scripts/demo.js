@@ -87,7 +87,9 @@ async function main() {
     + `session spend ${usd(guard.sessionSpentMinor)} of ${usd(policy.sessionCapMinor)} cap\n`);
 
   const entries = auditLog.readAll();
-  console.log(`Audit log: ${entries.length} decisions written, ${entries.filter((e) => e.allowed).length} allowed.`);
+  const decisions = entries.filter((e) => e.reason !== 'paid');
+  console.log(`Audit log: ${decisions.length} decisions written, ${decisions.filter((e) => e.allowed).length} allowed, `
+    + `${entries.length - decisions.length} payment outcomes recorded.`);
 }
 
 main().catch((err) => { console.error(err); process.exit(1); });
