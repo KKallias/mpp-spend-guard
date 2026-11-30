@@ -112,9 +112,12 @@ test('F1: guardedPay with a split challenge records no spend and logs the refusa
 });
 
 test('F2: refuses a challenge for another chain (Tempo mainnet)', async () => {
+  // Either our onChallenge hook refuses it, or (mppx >= 0.22) mppx itself finds
+  // no method configured for that chain and refuses before calling the hook.
+  // expectRefused still asserts PAYMENT_FAILED and that nothing was signed.
   await expectRefused(
     baseRequest({ methodDetails: { chainId: 4217, feePayer: true } }),
-    /chain 4217 but the client is pinned to 42431/,
+    /chain 4217 but the client is pinned to 42431|No method found for challenges: tempo\.charge/,
   );
 });
 
